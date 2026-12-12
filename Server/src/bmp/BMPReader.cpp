@@ -38,6 +38,7 @@ using namespace std;
  */
 BMPReader::BMPReader(Logger *logPtr, Config *config) {
     debug = false;
+    is_frr_router = false;
 
     cfg = config;
 
@@ -148,6 +149,9 @@ bool BMPReader::ReadIncomingMsg(BMPListener::ClientInfo *client, MsgBusInterface
             if (not peer_info_map[peer_info_key].using_2_octet_asn and p_entry.isTwoOctet) {
                 peer_info_map[peer_info_key].using_2_octet_asn = true;
             }
+            if (is_frr_router and not peer_info_map[peer_info_key].is_frr_router) {
+                peer_info_map[peer_info_key].is_frr_router = true;
+            }
         }
 
         /*
@@ -224,6 +228,11 @@ bool BMPReader::ReadIncomingMsg(BMPListener::ClientInfo *client, MsgBusInterface
 
                     pBMP->bufferBMPMessage(read_fd);
 
+                    // Reset per-session Add-Path omission latches on new Peer-Up
+                    peer_info_map[peer_info_key].add_path_omitted_v4 = false;
+                    peer_info_map[peer_info_key].add_path_omitted_v6 = false;
+                    peer_info_map[peer_info_key].add_path_mismatch_logged = false;
+
                     // Prepare the BGP parser
                     pBGP = new parseBGP(logger, mbus_ptr, &p_entry, (char *)r_object.ip_addr,
                                         &peer_info_map[peer_info_key]);
@@ -238,7 +247,9 @@ bool BMPReader::ReadIncomingMsg(BMPListener::ClientInfo *client, MsgBusInterface
                     delete pBGP;
 
                     // Read info TLV data
-                    if (((int)pBMP->bmp_data_len - read) > 0) {
+                    if (read < 0 || static_cast<size_t>(read) > pBMP->bmp_data_len)
+                        throw "BMP Peer-Up Open messages exceed the payload length";
+                    if (static_cast<size_t>(read) < pBMP->bmp_data_len) {
                         SELF_DEBUG("%s: PEER UP has info data, parsing %d bytes", p_entry.peer_addr, pBMP->bmp_data_len - read);
                         pBMP->parsePeerUpInfo(pBMP->bmp_data + read, (int)pBMP->bmp_data_len - read);
                     }
@@ -296,9 +307,21 @@ bool BMPReader::ReadIncomingMsg(BMPListener::ClientInfo *client, MsgBusInterface
             }
 
             case parseBMP::TYPE_INIT_MSG : { // Initiation Message
-                client->initRec = true; 		//indicating that init message is received for the router/client.
 		LOG_INFO("%s: Init message received with length of %u", client->c_ip, pBMP->getBMPLength());
                 pBMP->handleInitMsg(read_fd, r_object);
+                client->initRec = true;
+
+                // NOTE: Detect FRRouting BMP senders from RFC 7854 sysDescr (TLV type 1) so
+                // IPv4/IPv6 NLRI parsing can apply the FRR Add-Path omission safeguard
+                // (see MPReachAttr::resolveNlriFraming_IPv4IPv6 and FRRouting/frr#24826).
+                if (strstr(reinterpret_cast<const char *>(r_object.descr), "FRRouting") != NULL) {
+                    is_frr_router = true;
+                    for (auto &entry : peer_info_map) {
+                        entry.second.is_frr_router = true;
+                    }
+                    LOG_INFO("%s: Detected FRRouting BMP sender (sysDescr='%s'); enabling FRR Add-Path omission safeguard",
+                             client->c_ip, r_object.descr);
+                }
 		
                 if(cfg->pat_enabled && r_object.hash_type)
 			hashRouter(client, r_object);

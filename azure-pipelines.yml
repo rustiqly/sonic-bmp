@@ -57,6 +57,26 @@ schedules:
     - master
 
 jobs:
+- job: parser_tests
+  timeoutInMinutes: 15
+  pool:
+    vmImage: 'ubuntu-22.04'
+  steps:
+    - checkout: self
+      clean: true
+
+    - script: |
+        set -ex
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          cmake g++ libboost-dev libyaml-cpp-dev
+        cmake -S . -B build-parser \
+          -DBMP_PARSER_TESTS_ONLY=ON -DBMP_PARSER_SANITIZERS=ON \
+          -DCMAKE_BUILD_TYPE=Debug
+        cmake --build build-parser --parallel 2
+        ctest --test-dir build-parser --output-on-failure
+      displayName: 'Kafka-free BMP parser and reader sanitizer regressions'
+
 - job: build
   timeoutInMinutes: 240
   pool:
@@ -118,7 +138,7 @@ jobs:
         runVersion: 'latestFromBranch'
         runBranch: 'refs/heads/$(BUILD_BRANCH)'
         patterns: |
-            target/debs/bookworm/libyang*.deb
+            target/debs/bookworm/libyang3_*.deb
             target/debs/bookworm/libnl*.deb
             target/python-wheels/bookworm/sonic_yang_models*.whl
       displayName: "Download bookworm debs"
@@ -131,7 +151,7 @@ jobs:
         sudo dpkg -i ../target/debs/bookworm/libnl-route-3-200_*.deb
         sudo dpkg -i ../target/debs/bookworm/libnl-nf-3-200_*.deb
         # LIBYANG
-        sudo dpkg -i ../target/debs/bookworm/libyang*1.0.73*.deb
+        sudo dpkg -i ../target/debs/bookworm/libyang3_*.deb
         # SONIC YANGS
         set -ex
         sudo pip3 install ../target/python-wheels/bookworm/sonic_yang_models-1.0-py3-none-any.whl
@@ -157,6 +177,7 @@ jobs:
       displayName: 'Install libswsscommon package'
 
     - script: |
+        set -ex
         rm Makefile
         ls -alh
         git branch
@@ -168,6 +189,7 @@ jobs:
       displayName: 'Build original openbmp for sanity check'
 
     - script: |
+        set -ex
         rm -rf build/
         mkdir build
         pushd build
